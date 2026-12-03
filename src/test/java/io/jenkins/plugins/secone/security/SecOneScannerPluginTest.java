@@ -477,6 +477,30 @@ public class SecOneScannerPluginTest {
 	}
 
 	@Test
+	public void testSastCliArgumentsSkipTestFilesByDefault() {
+		java.util.List<String> args = SecOneScannerPlugin
+				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", false).toList();
+		assertFalse(args.contains("--include-test-and-vendored"));
+		assertEquals("/ws", args.get(args.size() - 1));
+	}
+
+	@Test
+	public void testSastCliArgumentsIncludeTestFilesWhenAsked() {
+		java.util.List<String> args = SecOneScannerPlugin
+				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", true).toList();
+		assertTrue(args.contains("--include-test-and-vendored"));
+		assertEquals("/ws", args.get(args.size() - 1)); // the target stays the last argument
+	}
+
+	@Test
+	public void testSastIncludeTestFilesDefaultsOff() {
+		SecOneScannerPlugin plugin = new SecOneScannerPlugin("credentialsId");
+		assertFalse(plugin.isSastIncludeTestFiles());
+		plugin.setSastIncludeTestFiles(true);
+		assertTrue(plugin.isSastIncludeTestFiles());
+	}
+
+	@Test
 	public void testReportIdFromUrl() {
 		assertEquals("65568086-f399-4bfd-90da-f75010857713", SecOneScannerPlugin.reportIdFromUrl(
 				"https://unified.sec1.io/dashboard-scan-details/65568086-f399-4bfd-90da-f75010857713"));

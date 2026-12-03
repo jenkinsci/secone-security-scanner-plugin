@@ -144,6 +144,9 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 
 	private boolean sastIncrementalScan;
 
+	/** SAST: scan test, generated and vendored files too (skipped by default). */
+	private boolean sastIncludeTestFiles;
+
 	private String sastMode;
 
 	private String sastInstallation;
@@ -338,6 +341,15 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 
 	public boolean isSastIncrementalScan() {
 		return sastIncrementalScan;
+	}
+
+	public boolean isSastIncludeTestFiles() {
+		return sastIncludeTestFiles;
+	}
+
+	@DataBoundSetter
+	public void setSastIncludeTestFiles(boolean sastIncludeTestFiles) {
+		this.sastIncludeTestFiles = sastIncludeTestFiles;
 	}
 
 	@DataBoundSetter
@@ -721,17 +733,11 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		listener.getLogger().println("App Name               " + appName);
 		listener.getLogger().println("Tag                    " + resolvedTag);
 		listener.getLogger().println("Threshold              " + (applyThreshold ? "Enabled" : "Disabled"));
+		listener.getLogger().println("Test/Vendored Files    " + (sastIncludeTestFiles ? "Included" : "Skipped"));
 
 		FilePath reportFile = workspaceForCli.child("sec1-report.json");
-		ArgumentListBuilder args = new ArgumentListBuilder();
-		args.add(executable);
-		args.add("scan");
-		args.add("--scanner=sast,secrets");
-		args.add("--enable-dataflow");
-		args.add("-o").add(reportFile.getRemote());
-		args.add("--upload-report");
-		args.add("--app-name").add(appName.toString());
-		args.add(workspaceForCli.getRemote());
+		ArgumentListBuilder args = sastCliArguments(executable, reportFile.getRemote(), appName.toString(),
+				workspaceForCli.getRemote(), sastIncludeTestFiles);
 
 		EnvVars cliEnv = new EnvVars(envForCli == null ? new EnvVars() : envForCli);
 		cliEnv.put("SAST_UPLOAD_API_KEY", sec1ApiKey);
@@ -769,6 +775,28 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 				reportId, fossInstanceUrl + API_CONTEXT + SAST_STATUS_CHECK_URL, dashboardUrl, sec1ApiKey, listener);
 		printSastEndMessage(listener);
 		return result;
+	}
+
+	/**
+	 * The sec1-sast command line for a CLI-mode scan. Test, generated and
+	 * vendored files are skipped by the engine unless includeTestFiles is set
+	 * (--include-test-and-vendored).
+	 */
+	static ArgumentListBuilder sastCliArguments(String executable, String reportPath, String appName,
+			String workspace, boolean includeTestFiles) {
+		ArgumentListBuilder args = new ArgumentListBuilder();
+		args.add(executable);
+		args.add("scan");
+		args.add("--scanner=sast,secrets");
+		args.add("--enable-dataflow");
+		if (includeTestFiles) {
+			args.add("--include-test-and-vendored");
+		}
+		args.add("-o").add(reportPath);
+		args.add("--upload-report");
+		args.add("--app-name").add(appName);
+		args.add(workspace);
+		return args;
 	}
 
 	private static final java.util.regex.Pattern REPORT_ID_PATTERN =
@@ -817,6 +845,11 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		listener.getLogger().println("SCM Url                " + scmUrl);
 		listener.getLogger().println("Tag                    " + resolvedTag);
 		listener.getLogger().println("Incremental Scan       " + (sastIncrementalScan ? "Enabled" : "Disabled"));
+		if (sastIncludeTestFiles) {
+			printLogs(listener.getLogger(),
+					"sastIncludeTestFiles applies in CLI mode (scanMode: 'cli'); API-mode scans skip test and vendored files.",
+					"r");
+		}
 		listener.getLogger().println("Async Mode             " + (isAsyncFireAndForget() ? "Enabled (fire-and-forget)" : "Disabled"));
 		listener.getLogger().println("Threshold              " + (applyThreshold ? "Enabled" : "Disabled"));
 		if (threshold != null && applyThreshold) {
