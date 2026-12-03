@@ -31,6 +31,9 @@
         <f:entry title="SAST Incremental Scan" field="sastIncrementalScan">
             <f:checkbox checked="${instance.sastIncrementalScan}"/>
         </f:entry>
+        <f:entry title="Include Test and Vendored Files" field="sastIncludeTestFiles">
+            <f:checkbox checked="${instance.sastIncludeTestFiles}"/>
+        </f:entry>
     </f:optionalBlock>
     <f:entry title="Archive PDF Reports" field="archiveReport">
         <f:checkbox checked="${instance.archiveReport}"/>

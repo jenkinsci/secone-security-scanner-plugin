@@ -113,6 +113,7 @@ pipeline {
             runSca: true,
             runSast: true,
             sastIncrementalScan: false,
+            sastIncludeTestFiles: false,
             archiveReport: true,
             asyncScan: false,
             scanTag: 'my-scan-tag',
@@ -190,6 +191,14 @@ Workspace-relative path to an SBOM file (JSON) your build already generates. Whe
 #### `sastIncrementalScan` (optional, default: `false`)
 
 Run the SAST scan in incremental mode. Only changed code is analyzed, which is faster for large repositories. Requires a baseline full scan to exist on the Sec1 server.
+
+#### `sastIncludeTestFiles` (optional, default: `false`)
+
+By default the SAST scan skips test, generated and vendored files (for example `tests/`, `test_*.py`,
+`*_test.go`, `vendor/`, `node_modules/`), so findings point at production code. Set `sastIncludeTestFiles: true`
+to scan those files too, for repositories whose test code is itself what you ship or audit (test suites,
+automation scripts). Applies in both scan modes: CLI mode passes it to the scanner on the agent, API mode sends it
+with the scan request.
 
 #### `archiveReport` (optional, default: `false`)
 

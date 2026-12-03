@@ -477,6 +477,43 @@ public class SecOneScannerPluginTest {
 	}
 
 	@Test
+	public void testSastCliArgumentsSkipTestFilesByDefault() {
+		java.util.List<String> args = SecOneScannerPlugin
+				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", false).toList();
+		assertFalse(args.contains("--include-test-and-vendored"));
+		assertEquals("/ws", args.get(args.size() - 1));
+	}
+
+	@Test
+	public void testSastCliArgumentsIncludeTestFilesWhenAsked() {
+		java.util.List<String> args = SecOneScannerPlugin
+				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", true).toList();
+		assertTrue(args.contains("--include-test-and-vendored"));
+		assertEquals("/ws", args.get(args.size() - 1)); // the target stays the last argument
+	}
+
+	@Test
+	public void testSastApiRequestCarriesIncludeTestFilesOnlyWhenOn() {
+		SecOneScannerPlugin plugin = new SecOneScannerPlugin("credentialsId");
+		org.json.JSONObject off = plugin.buildSastScanRequest(new StringBuilder("https://github.com/o/r.git"), "main",
+				new StringBuilder("app"), "1.0").getJSONArray("scanRequestList").getJSONObject(0);
+		assertFalse(off.has("includeTestFiles")); // unchanged request when the option is off
+		assertEquals("jenkins", off.getString("source"));
+		plugin.setSastIncludeTestFiles(true);
+		org.json.JSONObject on = plugin.buildSastScanRequest(new StringBuilder("https://github.com/o/r.git"), "main",
+				new StringBuilder("app"), "1.0").getJSONArray("scanRequestList").getJSONObject(0);
+		assertTrue(on.getBoolean("includeTestFiles"));
+	}
+
+	@Test
+	public void testSastIncludeTestFilesDefaultsOff() {
+		SecOneScannerPlugin plugin = new SecOneScannerPlugin("credentialsId");
+		assertFalse(plugin.isSastIncludeTestFiles());
+		plugin.setSastIncludeTestFiles(true);
+		assertTrue(plugin.isSastIncludeTestFiles());
+	}
+
+	@Test
 	public void testReportIdFromUrl() {
 		assertEquals("65568086-f399-4bfd-90da-f75010857713", SecOneScannerPlugin.reportIdFromUrl(
 				"https://unified.sec1.io/dashboard-scan-details/65568086-f399-4bfd-90da-f75010857713"));

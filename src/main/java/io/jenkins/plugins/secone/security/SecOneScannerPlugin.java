@@ -144,6 +144,9 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 
 	private boolean sastIncrementalScan;
 
+	/** SAST: scan test, generated and vendored files too (skipped by default). */
+	private boolean sastIncludeTestFiles;
+
 	private String sastMode;
 
 	private String sastInstallation;
@@ -338,6 +341,15 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 
 	public boolean isSastIncrementalScan() {
 		return sastIncrementalScan;
+	}
+
+	public boolean isSastIncludeTestFiles() {
+		return sastIncludeTestFiles;
+	}
+
+	@DataBoundSetter
+	public void setSastIncludeTestFiles(boolean sastIncludeTestFiles) {
+		this.sastIncludeTestFiles = sastIncludeTestFiles;
 	}
 
 	@DataBoundSetter
@@ -721,17 +733,11 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		listener.getLogger().println("App Name               " + appName);
 		listener.getLogger().println("Tag                    " + resolvedTag);
 		listener.getLogger().println("Threshold              " + (applyThreshold ? "Enabled" : "Disabled"));
+		listener.getLogger().println("Test/Vendored Files    " + (sastIncludeTestFiles ? "Included" : "Skipped"));
 
 		FilePath reportFile = workspaceForCli.child("sec1-report.json");
-		ArgumentListBuilder args = new ArgumentListBuilder();
-		args.add(executable);
-		args.add("scan");
-		args.add("--scanner=sast,secrets");
-		args.add("--enable-dataflow");
-		args.add("-o").add(reportFile.getRemote());
-		args.add("--upload-report");
-		args.add("--app-name").add(appName.toString());
-		args.add(workspaceForCli.getRemote());
+		ArgumentListBuilder args = sastCliArguments(executable, reportFile.getRemote(), appName.toString(),
+				workspaceForCli.getRemote(), sastIncludeTestFiles);
 
 		EnvVars cliEnv = new EnvVars(envForCli == null ? new EnvVars() : envForCli);
 		cliEnv.put("SAST_UPLOAD_API_KEY", sec1ApiKey);
@@ -771,6 +777,28 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		return result;
 	}
 
+	/**
+	 * The sec1-sast command line for a CLI-mode scan. Test, generated and
+	 * vendored files are skipped by the engine unless includeTestFiles is set
+	 * (--include-test-and-vendored).
+	 */
+	static ArgumentListBuilder sastCliArguments(String executable, String reportPath, String appName,
+			String workspace, boolean includeTestFiles) {
+		ArgumentListBuilder args = new ArgumentListBuilder();
+		args.add(executable);
+		args.add("scan");
+		args.add("--scanner=sast,secrets");
+		args.add("--enable-dataflow");
+		if (includeTestFiles) {
+			args.add("--include-test-and-vendored");
+		}
+		args.add("-o").add(reportPath);
+		args.add("--upload-report");
+		args.add("--app-name").add(appName);
+		args.add(workspace);
+		return args;
+	}
+
 	private static final java.util.regex.Pattern REPORT_ID_PATTERN =
 			java.util.regex.Pattern.compile("Report ID:\\s*(\\S+)", java.util.regex.Pattern.CASE_INSENSITIVE);
 
@@ -787,16 +815,12 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 				Jenkins.get().getDescriptorOrDie(SecOneScannerPlugin.class);
 	}
 
-	private int runSastScan(StringBuilder fossInstanceUrl, TaskListener listener, String sec1ApiKey,
-			String workingDirectory, StringBuilder scmUrl, StringBuilder appName, String branchName,
-			String dashboardUrl, String resolvedTag) throws AbortException, InterruptedException {
-		if (isSastCliMode()) {
-			return runSastScanViaCli(fossInstanceUrl, listener, sec1ApiKey, scmUrl, appName, resolvedTag, dashboardUrl);
-		}
-		printSastStartMessage(listener);
-		int result = 0;
-
-		JSONObject inputParamsMap = new JSONObject();
+	/**
+	 * The API-mode SAST request body: one scanRequestList entry for this
+	 * repository. includeTestFiles is sent only when the option is on, so a
+	 * request without it is exactly what earlier plugin versions sent.
+	 */
+	JSONObject buildSastScanRequest(StringBuilder scmUrl, String branchName, StringBuilder appName, String resolvedTag) {
 		JSONObject requestJson = new JSONObject();
 		requestJson.put("location", scmUrl);
 		if (StringUtils.isNotBlank(branchName)) {
@@ -807,16 +831,34 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		requestJson.put("source", "jenkins");
 		requestJson.put("tag", resolvedTag);
 		requestJson.put("incremental", sastIncrementalScan);
+		if (sastIncludeTestFiles) {
+			requestJson.put("includeTestFiles", true);
+		}
 
 		JSONArray inputParams = new JSONArray();
 		inputParams.put(requestJson);
 
+		JSONObject inputParamsMap = new JSONObject();
 		inputParamsMap.put("scanRequestList", inputParams);
+		return inputParamsMap;
+	}
+
+	private int runSastScan(StringBuilder fossInstanceUrl, TaskListener listener, String sec1ApiKey,
+			String workingDirectory, StringBuilder scmUrl, StringBuilder appName, String branchName,
+			String dashboardUrl, String resolvedTag) throws AbortException, InterruptedException {
+		if (isSastCliMode()) {
+			return runSastScanViaCli(fossInstanceUrl, listener, sec1ApiKey, scmUrl, appName, resolvedTag, dashboardUrl);
+		}
+		printSastStartMessage(listener);
+		int result = 0;
+
+		JSONObject inputParamsMap = buildSastScanRequest(scmUrl, branchName, appName, resolvedTag);
 
 		listener.getLogger().println("-------------------- Sec1 SAST Scan Config --------------------");
 		listener.getLogger().println("SCM Url                " + scmUrl);
 		listener.getLogger().println("Tag                    " + resolvedTag);
 		listener.getLogger().println("Incremental Scan       " + (sastIncrementalScan ? "Enabled" : "Disabled"));
+		listener.getLogger().println("Test/Vendored Files    " + (sastIncludeTestFiles ? "Included" : "Skipped"));
 		listener.getLogger().println("Async Mode             " + (isAsyncFireAndForget() ? "Enabled (fire-and-forget)" : "Disabled"));
 		listener.getLogger().println("Threshold              " + (applyThreshold ? "Enabled" : "Disabled"));
 		if (threshold != null && applyThreshold) {
