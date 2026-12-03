@@ -493,6 +493,19 @@ public class SecOneScannerPluginTest {
 	}
 
 	@Test
+	public void testSastApiRequestCarriesIncludeTestFilesOnlyWhenOn() {
+		SecOneScannerPlugin plugin = new SecOneScannerPlugin("credentialsId");
+		org.json.JSONObject off = plugin.buildSastScanRequest(new StringBuilder("https://github.com/o/r.git"), "main",
+				new StringBuilder("app"), "1.0").getJSONArray("scanRequestList").getJSONObject(0);
+		assertFalse(off.has("includeTestFiles")); // unchanged request when the option is off
+		assertEquals("jenkins", off.getString("source"));
+		plugin.setSastIncludeTestFiles(true);
+		org.json.JSONObject on = plugin.buildSastScanRequest(new StringBuilder("https://github.com/o/r.git"), "main",
+				new StringBuilder("app"), "1.0").getJSONArray("scanRequestList").getJSONObject(0);
+		assertTrue(on.getBoolean("includeTestFiles"));
+	}
+
+	@Test
 	public void testSastIncludeTestFilesDefaultsOff() {
 		SecOneScannerPlugin plugin = new SecOneScannerPlugin("credentialsId");
 		assertFalse(plugin.isSastIncludeTestFiles());

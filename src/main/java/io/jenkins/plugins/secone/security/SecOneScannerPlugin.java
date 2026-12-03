@@ -815,16 +815,12 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 				Jenkins.get().getDescriptorOrDie(SecOneScannerPlugin.class);
 	}
 
-	private int runSastScan(StringBuilder fossInstanceUrl, TaskListener listener, String sec1ApiKey,
-			String workingDirectory, StringBuilder scmUrl, StringBuilder appName, String branchName,
-			String dashboardUrl, String resolvedTag) throws AbortException, InterruptedException {
-		if (isSastCliMode()) {
-			return runSastScanViaCli(fossInstanceUrl, listener, sec1ApiKey, scmUrl, appName, resolvedTag, dashboardUrl);
-		}
-		printSastStartMessage(listener);
-		int result = 0;
-
-		JSONObject inputParamsMap = new JSONObject();
+	/**
+	 * The API-mode SAST request body: one scanRequestList entry for this
+	 * repository. includeTestFiles is sent only when the option is on, so a
+	 * request without it is exactly what earlier plugin versions sent.
+	 */
+	JSONObject buildSastScanRequest(StringBuilder scmUrl, String branchName, StringBuilder appName, String resolvedTag) {
 		JSONObject requestJson = new JSONObject();
 		requestJson.put("location", scmUrl);
 		if (StringUtils.isNotBlank(branchName)) {
@@ -835,21 +831,34 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		requestJson.put("source", "jenkins");
 		requestJson.put("tag", resolvedTag);
 		requestJson.put("incremental", sastIncrementalScan);
+		if (sastIncludeTestFiles) {
+			requestJson.put("includeTestFiles", true);
+		}
 
 		JSONArray inputParams = new JSONArray();
 		inputParams.put(requestJson);
 
+		JSONObject inputParamsMap = new JSONObject();
 		inputParamsMap.put("scanRequestList", inputParams);
+		return inputParamsMap;
+	}
+
+	private int runSastScan(StringBuilder fossInstanceUrl, TaskListener listener, String sec1ApiKey,
+			String workingDirectory, StringBuilder scmUrl, StringBuilder appName, String branchName,
+			String dashboardUrl, String resolvedTag) throws AbortException, InterruptedException {
+		if (isSastCliMode()) {
+			return runSastScanViaCli(fossInstanceUrl, listener, sec1ApiKey, scmUrl, appName, resolvedTag, dashboardUrl);
+		}
+		printSastStartMessage(listener);
+		int result = 0;
+
+		JSONObject inputParamsMap = buildSastScanRequest(scmUrl, branchName, appName, resolvedTag);
 
 		listener.getLogger().println("-------------------- Sec1 SAST Scan Config --------------------");
 		listener.getLogger().println("SCM Url                " + scmUrl);
 		listener.getLogger().println("Tag                    " + resolvedTag);
 		listener.getLogger().println("Incremental Scan       " + (sastIncrementalScan ? "Enabled" : "Disabled"));
-		if (sastIncludeTestFiles) {
-			printLogs(listener.getLogger(),
-					"sastIncludeTestFiles applies in CLI mode (scanMode: 'cli'); API-mode scans skip test and vendored files.",
-					"r");
-		}
+		listener.getLogger().println("Test/Vendored Files    " + (sastIncludeTestFiles ? "Included" : "Skipped"));
 		listener.getLogger().println("Async Mode             " + (isAsyncFireAndForget() ? "Enabled (fire-and-forget)" : "Disabled"));
 		listener.getLogger().println("Threshold              " + (applyThreshold ? "Enabled" : "Disabled"));
 		if (threshold != null && applyThreshold) {
