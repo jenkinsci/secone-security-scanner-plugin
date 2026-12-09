@@ -8,6 +8,7 @@ import java.util.regex.Pattern;
 
 import org.apache.http.HttpHost;
 import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
@@ -25,6 +26,12 @@ public class ObjectFactory {
 		HttpPost post = new HttpPost(uri);
 		post.setConfig(getRequestConfig(new URI(uri)));
 		return post;
+	}
+
+	public HttpGet createHttpGet(String uri) throws URISyntaxException {
+		HttpGet get = new HttpGet(uri);
+		get.setConfig(getRequestConfig(new URI(uri)));
+		return get;
 	}
 
 	public CloseableHttpClient createHttpClient(URI apiUri) {

@@ -23,6 +23,7 @@ import org.apache.commons.lang.math.NumberUtils;
 import org.apache.http.ConnectionClosedException;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpRequestBase;
 import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
@@ -94,6 +95,17 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 
 	static final String SCA_REPORT_FILE = "sec1-sca-report.pdf";
 
+	static final String SAST_REPORT_EXCEL_FILE = "sec1-sast-report.xlsx";
+
+	static final String SCA_REPORT_EXCEL_FILE = "sec1-sca-report.xlsx";
+
+	/** Values of reportFormat. */
+	static final String REPORT_FORMAT_PDF = "pdf";
+
+	static final String REPORT_FORMAT_EXCEL = "excel";
+
+	private static final String EXCEL_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
 	private static final java.util.regex.Pattern REPORT_URL_ID =
 			java.util.regex.Pattern.compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/?$");
 
@@ -152,6 +164,9 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 	private String sastInstallation;
 
 	private boolean archiveReport;
+
+	/** Format of the archived reports: pdf (default, also when unset) or excel. */
+	private String reportFormat;
 
 	/** Skip the server-side SCA policy check after the scan. */
 	private boolean skipPolicy;
@@ -328,6 +343,34 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 	@DataBoundSetter
 	public void setArchiveReport(boolean archiveReport) {
 		this.archiveReport = archiveReport;
+	}
+
+	public String getReportFormat() {
+		return reportFormat == null ? REPORT_FORMAT_PDF : reportFormat;
+	}
+
+	/**
+	 * pdf (default) or excel; xlsx is accepted for excel, case is ignored and a
+	 * blank value means pdf. Any other value is a configuration error.
+	 */
+	@DataBoundSetter
+	public void setReportFormat(String reportFormat) {
+		this.reportFormat = normalizeReportFormat(reportFormat);
+	}
+
+	static String normalizeReportFormat(String reportFormat) {
+		String value = StringUtils.trimToEmpty(reportFormat).toLowerCase(java.util.Locale.ROOT);
+		if (value.isEmpty() || value.equals(REPORT_FORMAT_PDF)) {
+			return REPORT_FORMAT_PDF;
+		}
+		if (value.equals(REPORT_FORMAT_EXCEL) || value.equals("xlsx")) {
+			return REPORT_FORMAT_EXCEL;
+		}
+		throw new IllegalArgumentException("reportFormat must be 'pdf' or 'excel', not '" + reportFormat + "'");
+	}
+
+	private boolean isExcelReport() {
+		return REPORT_FORMAT_EXCEL.equals(getReportFormat());
 	}
 
 	public boolean isSkipPolicy() {
@@ -1026,15 +1069,20 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 	}
 
 	/**
-	 * Downloads the SAST PDF report and archives it with the build when
-	 * archiveReport is set. The server generates it on request.
+	 * Downloads the SAST report (comprehensive) in the configured format and
+	 * archives it with the build when archiveReport is set. The server
+	 * generates it on request.
 	 */
 	private void archiveSastReport(String fossInstanceUrl, String reportId, String sec1ApiKey, TaskListener listener) {
 		JSONObject payload = new JSONObject();
 		payload.put("reportId", reportId);
 		payload.put("reportType", "comprehensive");
-		archiveReportPdf("SAST", fossInstanceUrl + API_CONTEXT + SAST_REPORT_API, payload.toString(), SAST_REPORT_FILE,
-				sec1ApiKey, listener);
+		boolean excel = isExcelReport();
+		if (excel) {
+			payload.put("format", REPORT_FORMAT_EXCEL);
+		}
+		archiveReportFile("SAST", fossInstanceUrl + API_CONTEXT + SAST_REPORT_API, payload.toString(),
+				excel ? SAST_REPORT_EXCEL_FILE : SAST_REPORT_FILE, sec1ApiKey, listener);
 	}
 
 	/** Same for the SCA Security Assessment PDF. */
@@ -1119,13 +1167,24 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		throw new AbortException(getErrorMessageInAnsi(message + " Failing the build."));
 	}
 
+	/**
+	 * The SCA report in the configured format: the SCA Security Assessment PDF,
+	 * or the scan's vulnerability list as Excel.
+	 */
 	private void archiveScaReport(String fossInstanceUrl, String reportId, String sec1ApiKey, TaskListener listener) {
+		boolean excel = isExcelReport();
 		if (archiveReport && StringUtils.isBlank(reportId)) {
-			listener.getLogger().println("WARNING: SCA PDF report not archived: no report id. The build result is not affected.");
+			listener.getLogger().println("WARNING: SCA " + (excel ? "Excel" : "PDF")
+					+ " report not archived: no report id. The build result is not affected.");
 			return;
 		}
-		archiveReportPdf("SCA", fossInstanceUrl + API_CONTEXT + "/foss/report/" + reportId
-				+ "/pdf?type=sca-security-assessment", "", SCA_REPORT_FILE, sec1ApiKey, listener);
+		String reportBase = fossInstanceUrl + API_CONTEXT + "/foss/report/" + reportId;
+		if (excel) {
+			archiveReportFile("SCA", reportBase + "/excel", null, SCA_REPORT_EXCEL_FILE, sec1ApiKey, listener);
+		} else {
+			archiveReportFile("SCA", reportBase + "/pdf?type=sca-security-assessment", "", SCA_REPORT_FILE, sec1ApiKey,
+					listener);
+		}
 	}
 
 	/** The report id at the end of a dashboard report URL, or null. */
@@ -1134,35 +1193,48 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		return m.find() ? m.group(1) : null;
 	}
 
-	/** Failures only warn: they never change the build result. */
-	private void archiveReportPdf(String scan, String reportUrl, String jsonBody, String fileName, String sec1ApiKey,
+	/**
+	 * Downloads one report and archives it with the build. A null jsonBody
+	 * means GET, anything else is POSTed as JSON. The file name's extension
+	 * (.pdf or .xlsx) says which format the reply must be in. Failures only
+	 * warn: they never change the build result.
+	 */
+	private void archiveReportFile(String scan, String reportUrl, String jsonBody, String fileName, String sec1ApiKey,
 			TaskListener listener) {
 		if (!archiveReport) {
 			return;
 		}
+		boolean excel = fileName.endsWith(".xlsx");
+		String report = scan + (excel ? " Excel" : " PDF") + " report";
 		if (runForReport == null || workspaceForCli == null || launcherForCli == null) {
-			listener.getLogger().println("WARNING: " + scan + " PDF report not archived: no workspace. The build result is not affected.");
+			listener.getLogger().println("WARNING: " + report + " not archived: no workspace. The build result is not affected.");
 			return;
 		}
-		listener.getLogger().println("Downloading " + scan + " PDF report...");
+		listener.getLogger().println("Downloading " + report + "...");
 		try (CloseableHttpClient client = objectFactory.createHttpClient(new URI(reportUrl))) {
-			HttpPost post = objectFactory.createHttpPost(reportUrl);
-			post.setHeader(API_KEY_HEADER, sec1ApiKey);
-			post.setHeader("Content-Type", "application/json");
-			post.setHeader("Accept", "application/pdf");
-			post.setEntity(new StringEntity(jsonBody, StandardCharsets.UTF_8));
-			try (CloseableHttpResponse response = client.execute(post)) {
+			HttpRequestBase request;
+			if (jsonBody == null) {
+				request = objectFactory.createHttpGet(reportUrl);
+			} else {
+				HttpPost post = objectFactory.createHttpPost(reportUrl);
+				post.setHeader("Content-Type", "application/json");
+				post.setEntity(new StringEntity(jsonBody, StandardCharsets.UTF_8));
+				request = post;
+			}
+			request.setHeader(API_KEY_HEADER, sec1ApiKey);
+			request.setHeader("Accept", excel ? EXCEL_MIME_TYPE : "application/pdf");
+			try (CloseableHttpResponse response = client.execute(request)) {
 				int status = response.getStatusLine().getStatusCode();
 				byte[] body = response.getEntity() != null ? EntityUtils.toByteArray(response.getEntity()) : new byte[0];
 				if (status != 200) {
-					listener.getLogger().println("WARNING: " + scan + " PDF report not archived: HTTP " + status + " "
+					listener.getLogger().println("WARNING: " + report + " not archived: HTTP " + status + " "
 							+ StringUtils.abbreviate(new String(body, StandardCharsets.UTF_8).trim(), 200)
 							+ ". The build result is not affected.");
 					return;
 				}
-				if (body.length < 5 || !new String(body, 0, 5, StandardCharsets.ISO_8859_1).equals("%PDF-")) {
-					listener.getLogger().println("WARNING: " + scan + " PDF report not archived: the server did not return a PDF."
-							+ " The build result is not affected.");
+				if (!(excel ? isXlsx(body) : isPdf(body))) {
+					listener.getLogger().println("WARNING: " + report + " not archived: the server did not return "
+							+ (excel ? "an Excel file" : "a PDF") + ". The build result is not affected.");
 					return;
 				}
 				workspaceForCli.child(fileName).copyFrom(new java.io.ByteArrayInputStream(body));
@@ -1172,12 +1244,21 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
-			listener.getLogger().println("WARNING: " + scan + " PDF report not archived: interrupted.");
+			listener.getLogger().println("WARNING: " + report + " not archived: interrupted.");
 		} catch (IOException | URISyntaxException | RuntimeException e) {
-			logger.error(scan + " PDF report download failed", e);
-			listener.getLogger().println("WARNING: " + scan + " PDF report not archived (" + e.getClass().getSimpleName()
+			logger.error(report + " download failed", e);
+			listener.getLogger().println("WARNING: " + report + " not archived (" + e.getClass().getSimpleName()
 					+ (e.getMessage() != null ? ": " + e.getMessage() : "") + "). The build result is not affected.");
 		}
+	}
+
+	static boolean isPdf(byte[] body) {
+		return body.length >= 5 && new String(body, 0, 5, StandardCharsets.ISO_8859_1).equals("%PDF-");
+	}
+
+	/** An .xlsx file is a zip archive: it starts with the local file header PK\3\4. */
+	static boolean isXlsx(byte[] body) {
+		return body.length >= 4 && body[0] == 'P' && body[1] == 'K' && body[2] == 3 && body[3] == 4;
 	}
 
 	private String getSanitizedBranchName(String branchName) {
@@ -2166,6 +2247,18 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 			for (Sec1CliInstallation inst : getCliInstallations()) {
 				items.add(inst.getName(), inst.getName());
 			}
+			return items;
+		}
+
+		@POST
+		public ListBoxModel doFillReportFormatItems(@AncestorInPath Item item) {
+			ListBoxModel items = new ListBoxModel();
+			if (item == null ? !Jenkins.get().hasPermission(Jenkins.ADMINISTER)
+					: !item.hasPermission(Item.CONFIGURE)) {
+				return items;
+			}
+			items.add("PDF (default)", REPORT_FORMAT_PDF);
+			items.add("Excel (.xlsx)", REPORT_FORMAT_EXCEL);
 			return items;
 		}
 

@@ -35,9 +35,12 @@
             <f:checkbox checked="${instance.sastIncludeTestFiles}"/>
         </f:entry>
     </f:optionalBlock>
-    <f:entry title="Archive PDF Reports" field="archiveReport">
-        <f:checkbox checked="${instance.archiveReport}"/>
-    </f:entry>
+    <f:optionalBlock name="archiveReport" title="Archive Reports" inline="true" checked="${instance.archiveReport}"
+                     help="${descriptor.getHelpFile('archiveReport')}">
+        <f:entry title="Report Format" field="reportFormat">
+            <f:select/>
+        </f:entry>
+    </f:optionalBlock>
     <f:entry title="Skip SCA Policy" field="skipPolicy">
         <f:checkbox checked="${instance.skipPolicy}"/>
     </f:entry>

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -27,6 +28,7 @@ import java.util.Map;
 
 import org.apache.http.StatusLine;
 import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
@@ -355,6 +357,9 @@ public class SecOneScannerPluginTest {
 
 	private static final byte[] PDF = "%PDF-1.4 sec1 sast report".getBytes(StandardCharsets.ISO_8859_1);
 
+	/** Starts like every .xlsx file: a zip local file header. */
+	private static final byte[] XLSX = "PK\u0003\u0004 sec1 workbook".getBytes(StandardCharsets.ISO_8859_1);
+
 	/**
 	 * SAST-only build: trigger, one status poll, then (when archiveReport is
 	 * set) the report download, which answers with the given status and body.
@@ -381,6 +386,9 @@ public class SecOneScannerPluginTest {
 		CloseableHttpResponse reportHttpResponse = mock(CloseableHttpResponse.class);
 		when(client.execute(any(HttpPost.class))).thenReturn(sastHttpResponse).thenReturn(sastStatusHttpResponse)
 				.thenReturn(reportHttpResponse);
+		// The SCA Excel report is a GET.
+		when(objectFactory.createHttpGet(anyString())).thenAnswer(inv -> mock(HttpGet.class));
+		when(client.execute(any(HttpGet.class))).thenReturn(reportHttpResponse);
 		StatusLine ok = mock(StatusLine.class);
 		when(ok.getStatusCode()).thenReturn(200);
 		when(sastHttpResponse.getStatusLine()).thenReturn(ok);
@@ -461,6 +469,105 @@ public class SecOneScannerPluginTest {
 		assertTrue(new File(workspace, "sec1-sca-report.pdf").exists());
 		verify(artifactManager).archive(any(FilePath.class), eq(launcher), any(),
 				eq(Map.of("sec1-sca-report.pdf", "sec1-sca-report.pdf")));
+	}
+
+	@Test
+	public void testSastExcelReportIsArchivedWhenRequested() throws Exception {
+		File workspace = Files.createTempDirectory("sec1-ws").toFile();
+		jenkins.model.ArtifactManager artifactManager = prepareSastReportSetup(workspace, 200, XLSX);
+		HttpPost reportPost = mock(HttpPost.class);
+		when(objectFactory.createHttpPost("https://api.sec1.io/rest/sast/report/generate")).thenReturn(reportPost);
+		plugin.setRunSca(false);
+		plugin.setArchiveReport(true);
+		plugin.setReportFormat("excel");
+
+		assertTrue(plugin.perform(abstractBuild, launcher, buildListener));
+
+		verify(reportPost).setEntity(argThat(entity -> {
+			try {
+				org.json.JSONObject body = new org.json.JSONObject(org.apache.http.util.EntityUtils.toString(entity));
+				return "excel".equals(body.optString("format")) && "comprehensive".equals(body.optString("reportType"));
+			} catch (java.io.IOException e) {
+				return false;
+			}
+		}));
+		assertTrue(new File(workspace, "sec1-sast-report.xlsx").exists());
+		assertFalse(new File(workspace, "sec1-sast-report.pdf").exists());
+		verify(artifactManager).archive(any(FilePath.class), eq(launcher), any(),
+				eq(Map.of("sec1-sast-report.xlsx", "sec1-sast-report.xlsx")));
+	}
+
+	@Test
+	public void testSastPdfRequestCarriesNoFormat() throws Exception {
+		File workspace = Files.createTempDirectory("sec1-ws").toFile();
+		prepareSastReportSetup(workspace, 200, PDF);
+		HttpPost reportPost = mock(HttpPost.class);
+		when(objectFactory.createHttpPost("https://api.sec1.io/rest/sast/report/generate")).thenReturn(reportPost);
+		plugin.setRunSca(false);
+		plugin.setArchiveReport(true);
+
+		assertTrue(plugin.perform(abstractBuild, launcher, buildListener));
+
+		verify(reportPost).setEntity(argThat(entity -> {
+			try {
+				return !new org.json.JSONObject(org.apache.http.util.EntityUtils.toString(entity)).has("format");
+			} catch (java.io.IOException e) {
+				return false;
+			}
+		}));
+		assertTrue(new File(workspace, "sec1-sast-report.pdf").exists());
+	}
+
+	@Test
+	public void testExcelReportThatIsNotExcelOnlyWarns() throws Exception {
+		File workspace = Files.createTempDirectory("sec1-ws").toFile();
+		jenkins.model.ArtifactManager artifactManager = prepareSastReportSetup(workspace, 200, PDF);
+		plugin.setRunSca(false);
+		plugin.setArchiveReport(true);
+		plugin.setReportFormat("excel");
+
+		assertTrue(plugin.perform(abstractBuild, launcher, buildListener));
+
+		verify(artifactManager, never()).archive(any(), any(), any(), any());
+		assertFalse(new File(workspace, "sec1-sast-report.xlsx").exists());
+		verify(abstractBuild, never()).setResult(any());
+	}
+
+	@Test
+	public void testScaExcelReportIsArchivedWhenRequested() throws Exception {
+		File workspace = Files.createTempDirectory("sec1-ws").toFile();
+		jenkins.model.ArtifactManager artifactManager = prepareSastReportSetup(workspace, 200, XLSX);
+		when(sastHttpEntity.getContent()).thenReturn(sampleInitiateScaScanResponseStream);
+		when(sastStatusHttpEntity.getContent()).thenReturn(sampleScaReportStream);
+		plugin.setRunSast(false);
+		plugin.setArchiveReport(true);
+		plugin.setReportFormat("excel");
+
+		assertTrue(plugin.perform(abstractBuild, launcher, buildListener));
+
+		verify(objectFactory).createHttpGet("https://api.sec1.io/rest/foss/report/166c316c9df7-efc4-4de4-87d4-5qr454sd/excel");
+		verify(objectFactory, never()).createHttpPost(
+				"https://api.sec1.io/rest/foss/report/166c316c9df7-efc4-4de4-87d4-5qr454sd/pdf?type=sca-security-assessment");
+		assertTrue(new File(workspace, "sec1-sca-report.xlsx").exists());
+		verify(artifactManager).archive(any(FilePath.class), eq(launcher), any(),
+				eq(Map.of("sec1-sca-report.xlsx", "sec1-sca-report.xlsx")));
+	}
+
+	@Test
+	public void testReportFormatValues() {
+		assertEquals("pdf", plugin.getReportFormat());
+		plugin.setReportFormat("EXCEL");
+		assertEquals("excel", plugin.getReportFormat());
+		plugin.setReportFormat("xlsx");
+		assertEquals("excel", plugin.getReportFormat());
+		plugin.setReportFormat(" ");
+		assertEquals("pdf", plugin.getReportFormat());
+		plugin.setReportFormat(null);
+		assertEquals("pdf", plugin.getReportFormat());
+		assertThrows(IllegalArgumentException.class, () -> plugin.setReportFormat("docx"));
+		assertTrue(SecOneScannerPlugin.isXlsx(XLSX));
+		assertFalse(SecOneScannerPlugin.isXlsx(PDF));
+		assertTrue(SecOneScannerPlugin.isPdf(PDF));
 	}
 
 	@Test
