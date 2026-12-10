@@ -600,7 +600,10 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 
 		String dashboardUrl = null;
 		try {
-			EnvVars envVars = run.getEnvironment(listener);
+			// The step's own environment: in a pipeline it also has withEnv and environment { }
+			// values, which the run's does not. Without it a server set there was ignored and
+			// the scan went to the Sec1 cloud.
+			EnvVars envVars = envForCli != null ? envForCli : run.getEnvironment(listener);
 			fossInstanceUrl.append(getInstanceUrl(envVars, listener));
 			dashboardUrl = getDashboardUrl(envVars, listener);
 		} catch (IOException | InterruptedException e) {

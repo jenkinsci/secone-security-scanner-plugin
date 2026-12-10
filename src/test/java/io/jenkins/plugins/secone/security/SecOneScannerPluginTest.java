@@ -661,6 +661,33 @@ public class SecOneScannerPluginTest {
 		assertThrows(AbortException.class, () -> plugin.perform(abstractBuild, launcher, buildListener));
 	}
 
+	/** Every Sec1 address a pipeline run with this step environment calls. */
+	private java.util.List<String> addressesCalledFromPipeline(EnvVars stepEnv) throws Exception {
+		plugin.setRunSast(false);
+		prepareScaScanSetup(); // the run's own environment says https://api.sec1.io
+		stepEnv.put("WORKSPACE", WORKSPACE_DIRECTORY_LOCATION);
+		plugin.perform(abstractBuild, new FilePath(new File(WORKSPACE_DIRECTORY_LOCATION)), stepEnv, launcher, buildListener);
+		org.mockito.ArgumentCaptor<String> url = org.mockito.ArgumentCaptor.forClass(String.class);
+		verify(objectFactory, Mockito.atLeastOnce()).createHttpPost(url.capture());
+		return url.getAllValues();
+	}
+
+	@Test
+	public void testPipelineInstanceUrlIsUsed() throws Exception {
+		EnvVars stepEnv = new EnvVars();
+		stepEnv.put("SEC1_INSTANCE_URL", "https://sec1.customer.example");
+		for (String url : addressesCalledFromPipeline(stepEnv)) {
+			assertTrue(url.startsWith("https://sec1.customer.example/"), url);
+		}
+	}
+
+	@Test
+	public void testPipelineWithoutInstanceUrlUsesTheDefault() throws Exception {
+		for (String url : addressesCalledFromPipeline(new EnvVars())) {
+			assertTrue(url.startsWith("https://api.sec1.io/"), url);
+		}
+	}
+
 	@Test
 	public void testPerformFromScriptException() throws Exception {
 		assertThrows(AbortException.class, () -> plugin.perform(run, filePath, envVars, launcher, taskListener));
