@@ -115,6 +115,7 @@ pipeline {
             sastIncrementalScan: false,
             sastIncludeTestFiles: false,
             archiveReport: true,
+            reportFormat: 'pdf',
             asyncScan: false,
             scanTag: 'my-scan-tag',
             applyThreshold: true,
@@ -202,14 +203,22 @@ with the scan request.
 
 #### `archiveReport` (optional, default: `false`)
 
-Download the PDF report of each scan that ran and archive it with the build, so it opens from **Build Artifacts** on the build page:
+Download the report of each scan that ran and archive it with the build, so it opens from **Build Artifacts** on the build page. The format follows `reportFormat` (PDF by default):
 
-| Scan | File | Report |
+| Scan | PDF (default) | Excel (`reportFormat: 'excel'`) |
 |---|---|---|
-| SCA | `sec1-sca-report.pdf` | SCA Security Assessment |
-| SAST | `sec1-sast-report.pdf` | Comprehensive |
+| SCA | `sec1-sca-report.pdf`: SCA Security Assessment | `sec1-sca-report.xlsx`: the scan's vulnerability list |
+| SAST | `sec1-sast-report.pdf`: comprehensive | `sec1-sast-report.xlsx`: comprehensive |
 
 Reports are generated on request, which adds a few seconds per scan. They are archived before the threshold is checked, so a build that breaches the threshold still has its reports. If a download fails, the log shows a warning and the build result is not affected. Works in API, SBOM and CLI mode. Not used with `asyncScan` fire-and-forget, since the step does not wait for the scan.
+
+#### `reportFormat` (optional, default: `pdf`)
+
+Format of the reports `archiveReport` archives: `pdf` or `excel` (`.xlsx`). Applies to both the SCA and the SAST report. Any other value fails the step with a configuration error.
+
+```groovy
+sec1Security(apiCredentialsId: 'SEC1_API_KEY', archiveReport: true, reportFormat: 'excel')
+```
 
 #### `asyncScan` (optional, default: `false`)
 
