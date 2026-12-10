@@ -42,6 +42,14 @@ It is possible to configure custom endpoints by setting environment variables:
   A `baseUrl` set on the step takes precedence. The build log shows which one was used, e.g. `Base URL  https://lb.example.com/ai-sast-mobile (SEC1_MOBILE_BASE_URL)`.
 
 
+In a pipeline you can also set these variables with `environment { }` or `withEnv`; a value set there takes precedence over the global one:
+
+```groovy
+withEnv(['SEC1_INSTANCE_URL=https://sec1-api.example.com', 'SEC1_DASHBOARD_URL=https://sec1.example.com']) {
+    sec1Security(apiCredentialsId: 'SEC1_API_KEY')
+}
+```
+
 ## 2. Configure a Sec1 API Token Credential
 
 - Go to "Manage Jenkins" > "Security" > "Credentials"
