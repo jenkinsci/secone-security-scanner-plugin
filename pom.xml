@@ -64,6 +64,14 @@
 			<groupId>org.jenkins-ci.plugins</groupId>
 			<artifactId>git</artifactId>
 		</dependency>
+		<!-- Shipped inside the plugin: Jenkins no longer provides Commons Lang 2
+		     (removed in 2.579), and the commons-lang3-api plugin would raise the
+		     oldest supported Jenkins to 2.479.3. -->
+		<dependency>
+			<groupId>org.apache.commons</groupId>
+			<artifactId>commons-lang3</artifactId>
+			<version>3.20.0</version>
+		</dependency>
 		<dependency>
 			<groupId>io.jenkins.plugins</groupId>
 			<artifactId>json-api</artifactId>
