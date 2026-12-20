@@ -30,7 +30,7 @@ It is possible to configure custom endpoints by setting environment variables:
 - Go to "Manage Jenkins" > "System Configuration" -> "System"
 - Under "Global properties" check the "Environment variables" option
 - Click "Add"
-- Set `SEC1_INSTANCE_URL` to override the API endpoint
+- Set `SEC1_INSTANCE_URL` to override the API endpoint. In CLI scan mode the SAST report is uploaded to this server too, so the build reads the result from the server that received it
 - Set `SEC1_DASHBOARD_URL` to override the dashboard endpoint (used for report URLs in build output)
 - Set `SEC1_MOBILE_BASE_URL` to point `sec1MobileScan` at your Mobile Security scanner nodes. It is separate from `SEC1_INSTANCE_URL` and never derived from it:
 

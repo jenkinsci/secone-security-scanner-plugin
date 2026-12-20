@@ -341,6 +341,7 @@ public class SecOneScannerPluginTest {
 		StatusLine statusLine = mock(StatusLine.class);
 		when(scaHttpResponse.getStatusLine()).thenReturn(statusLine);
 		when(sastHttpResponse.getStatusLine()).thenReturn(statusLine);
+		when(sastStatusHttpResponse.getStatusLine()).thenReturn(statusLine);
 		when(statusLine.getStatusCode()).thenReturn(200);
 
 		when(scaHttpResponse.getEntity()).thenReturn(scaHttpEntity);
@@ -392,6 +393,7 @@ public class SecOneScannerPluginTest {
 		StatusLine ok = mock(StatusLine.class);
 		when(ok.getStatusCode()).thenReturn(200);
 		when(sastHttpResponse.getStatusLine()).thenReturn(ok);
+		when(sastStatusHttpResponse.getStatusLine()).thenReturn(ok);
 		when(sastHttpResponse.getEntity()).thenReturn(sastHttpEntity);
 		when(sastStatusHttpResponse.getEntity()).thenReturn(sastStatusHttpEntity);
 		when(sastHttpEntity.getContent()).thenReturn(sampleInitiateSastScanResponseStream);
@@ -586,7 +588,7 @@ public class SecOneScannerPluginTest {
 	@Test
 	public void testSastCliArgumentsSkipTestFilesByDefault() {
 		java.util.List<String> args = SecOneScannerPlugin
-				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", false).toList();
+				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", false, null).toList();
 		assertFalse(args.contains("--include-test-and-vendored"));
 		assertEquals("/ws", args.get(args.size() - 1));
 	}
@@ -594,9 +596,100 @@ public class SecOneScannerPluginTest {
 	@Test
 	public void testSastCliArgumentsIncludeTestFilesWhenAsked() {
 		java.util.List<String> args = SecOneScannerPlugin
-				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", true).toList();
+				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", true, null).toList();
 		assertTrue(args.contains("--include-test-and-vendored"));
 		assertEquals("/ws", args.get(args.size() - 1)); // the target stays the last argument
+	}
+
+	@Test
+	public void testSastCliUploadsToTheConfiguredServer() {
+		assertNull(SecOneScannerPlugin.sastCliUploadUrl("https://api.sec1.io"));
+		assertNull(SecOneScannerPlugin.sastCliUploadUrl("https://api.sec1.io/"));
+		assertNull(SecOneScannerPlugin.sastCliUploadUrl(""));
+		assertEquals("https://sec1.example.com/rest/foss/sast/report/file",
+				SecOneScannerPlugin.sastCliUploadUrl("https://sec1.example.com/"));
+
+		java.util.List<String> cloud = SecOneScannerPlugin
+				.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app", "/ws", false, null).toList();
+		assertFalse(cloud.contains("--upload-url")); // unchanged command line for the Sec1 cloud
+		java.util.List<String> own = SecOneScannerPlugin.sastCliArguments("sec1-sast", "/ws/sec1-report.json", "app",
+				"/ws", false, "https://sec1.example.com/rest/foss/sast/report/file").toList();
+		assertEquals("https://sec1.example.com/rest/foss/sast/report/file",
+				own.get(own.indexOf("--upload-url") + 1));
+		assertEquals("/ws", own.get(own.size() - 1));
+	}
+
+	@Test
+	public void testSastStatusReplyReadsErrorBodiesWithoutThrowing() {
+		SecOneScannerPlugin.SastStatusReply ready = SecOneScannerPlugin.SastStatusReply.read(200,
+				"[{\"reportId\":\"r1\",\"scanStatus\":\"COMPLETED\",\"high\":2}]");
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.READY, ready.kind);
+		assertEquals(2, ready.status.getInt("high"));
+
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.NOT_FOUND,
+				SecOneScannerPlugin.SastStatusReply.read(404, "{\"error\":\"Report not found\"}").kind);
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.NOT_FOUND,
+				SecOneScannerPlugin.SastStatusReply.read(200, "[]").kind);
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.FATAL,
+				SecOneScannerPlugin.SastStatusReply.read(401, "401 Unauthorized").kind);
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.FATAL,
+				SecOneScannerPlugin.SastStatusReply.read(403, "401 Unauthorized").kind);
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.RETRY,
+				SecOneScannerPlugin.SastStatusReply.read(502, "<html>Bad Gateway</html>").kind);
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.RETRY,
+				SecOneScannerPlugin.SastStatusReply.read(200, "{\"unexpected\":true}").kind);
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.RETRY,
+				SecOneScannerPlugin.SastStatusReply.read(200, "[not json").kind);
+		assertEquals(SecOneScannerPlugin.SastStatusReply.Kind.RETRY,
+				SecOneScannerPlugin.SastStatusReply.read(0, "could not reach the Sec1 API: timeout").kind);
+	}
+
+	@Test
+	public void testSastStatusPollWaitsForAMissingReportThenGivesUp() throws Exception {
+		java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+		java.io.PrintStream log = new java.io.PrintStream(buf, true, "UTF-8");
+		SecOneScannerPlugin.SastStatusPoll poll = new SecOneScannerPlugin.SastStatusPoll("r1",
+				"https://api.sec1.io/rest/sast/asset/report/status", m -> m);
+		SecOneScannerPlugin.SastStatusReply missing = SecOneScannerPlugin.SastStatusReply.read(404,
+				"{\"error\":\"Report not found\"}");
+		assertNull(poll.accept(missing, 0, log));
+		assertNull(poll.accept(missing, 10_000, log));
+		assertNull(poll.accept(missing, SecOneScannerPlugin.SAST_STATUS_NOT_FOUND_GRACE_MS, log));
+		// the wait is announced once, not every ten seconds
+		assertEquals(1, buf.toString("UTF-8").split("is not available yet", -1).length - 1);
+		hudson.AbortException e = assertThrows(hudson.AbortException.class,
+				() -> poll.accept(missing, SecOneScannerPlugin.SAST_STATUS_NOT_FOUND_GRACE_MS + 1, log));
+		assertTrue(e.getMessage().contains("r1 was not found"), e.getMessage());
+		assertTrue(e.getMessage().contains("Report not found"), e.getMessage());
+		assertTrue(e.getMessage().contains("SEC1_INSTANCE_URL"), e.getMessage());
+	}
+
+	@Test
+	public void testSastStatusPollRecoversFromAShortOutage() throws Exception {
+		java.io.PrintStream log = new java.io.PrintStream(new java.io.ByteArrayOutputStream(), true, "UTF-8");
+		SecOneScannerPlugin.SastStatusPoll poll = new SecOneScannerPlugin.SastStatusPoll("r1", "u", m -> m);
+		SecOneScannerPlugin.SastStatusReply gateway = SecOneScannerPlugin.SastStatusReply.read(502, "<html/>");
+		for (int i = 1; i < SecOneScannerPlugin.SAST_STATUS_MAX_CONSECUTIVE_ERRORS; i++) {
+			assertNull(poll.accept(gateway, i, log));
+		}
+		org.json.JSONObject row = poll.accept(SecOneScannerPlugin.SastStatusReply.read(200,
+				"[{\"scanStatus\":\"SCANNING\"}]"), 100, log);
+		assertEquals("SCANNING", row.getString("scanStatus"));
+		// the count starts again after a good reply
+		for (int i = 1; i < SecOneScannerPlugin.SAST_STATUS_MAX_CONSECUTIVE_ERRORS; i++) {
+			assertNull(poll.accept(gateway, 100 + i, log));
+		}
+		hudson.AbortException e = assertThrows(hudson.AbortException.class, () -> poll.accept(gateway, 200, log));
+		assertTrue(e.getMessage().contains("HTTP 502"), e.getMessage());
+	}
+
+	@Test
+	public void testSastStatusPollFailsAtOnceWhenTheKeyIsRefused() throws Exception {
+		java.io.PrintStream log = new java.io.PrintStream(new java.io.ByteArrayOutputStream(), true, "UTF-8");
+		SecOneScannerPlugin.SastStatusPoll poll = new SecOneScannerPlugin.SastStatusPoll("r1", "u", m -> m);
+		hudson.AbortException e = assertThrows(hudson.AbortException.class,
+				() -> poll.accept(SecOneScannerPlugin.SastStatusReply.read(403, "401 Unauthorized"), 0, log));
+		assertTrue(e.getMessage().contains("API key was rejected"), e.getMessage());
 	}
 
 	@Test

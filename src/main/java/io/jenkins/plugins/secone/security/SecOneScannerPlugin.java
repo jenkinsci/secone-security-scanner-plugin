@@ -31,6 +31,7 @@ import org.apache.http.util.EntityUtils;
 import org.jenkinsci.Symbol;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
@@ -88,6 +89,8 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 	private static final String SAST_SCAN_API = "/foss/sast/ascan";
 
 	private static final String SAST_STATUS_CHECK_URL = "/sast/asset/report/status";
+	private static final String SAST_REPORT_UPLOAD_URL = "/foss/sast/report/file";
+	private static final String DEFAULT_INSTANCE_URL = "https://api.sec1.io";
 
 	private static final String SAST_REPORT_API = "/sast/report/generate";
 
@@ -502,7 +505,7 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		// listener.getLogger()
 		// .println("No environment variable SEC1_INSTANCE_URL set. Using default :
 		// https://api.sec1.io");
-		return "https://api.sec1.io";
+		return DEFAULT_INSTANCE_URL;
 	}
 
 	private String getDashboardUrl(EnvVars envVars, TaskListener listener) {
@@ -783,7 +786,7 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 
 		FilePath reportFile = workspaceForCli.child("sec1-report.json");
 		ArgumentListBuilder args = sastCliArguments(executable, reportFile.getRemote(), appName.toString(),
-				workspaceForCli.getRemote(), sastIncludeTestFiles);
+				workspaceForCli.getRemote(), sastIncludeTestFiles, sastCliUploadUrl(fossInstanceUrl.toString()));
 
 		EnvVars cliEnv = new EnvVars(envForCli == null ? new EnvVars() : envForCli);
 		cliEnv.put("SAST_UPLOAD_API_KEY", sec1ApiKey);
@@ -824,12 +827,27 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 	}
 
 	/**
+	 * Where the CLI uploads its SAST report: null (the engine's default, the
+	 * Sec1 cloud) unless SEC1_INSTANCE_URL names another server. The plugin
+	 * then reads the report's status from that server, so the CLI must upload
+	 * to it too; the engine does not read SEC1_INSTANCE_URL itself.
+	 */
+	static String sastCliUploadUrl(String instanceUrl) {
+		String base = StringUtils.removeEnd(StringUtils.trimToEmpty(instanceUrl), "/");
+		if (base.isEmpty() || StringUtils.equalsIgnoreCase(base, DEFAULT_INSTANCE_URL)) {
+			return null;
+		}
+		return base + API_CONTEXT + SAST_REPORT_UPLOAD_URL;
+	}
+
+	/**
 	 * The sec1-sast command line for a CLI-mode scan. Test, generated and
 	 * vendored files are skipped by the engine unless includeTestFiles is set
-	 * (--include-test-and-vendored).
+	 * (--include-test-and-vendored); uploadUrl, when set, is the server the
+	 * report goes to (see {@link #sastCliUploadUrl}).
 	 */
 	static ArgumentListBuilder sastCliArguments(String executable, String reportPath, String appName,
-			String workspace, boolean includeTestFiles) {
+			String workspace, boolean includeTestFiles, String uploadUrl) {
 		ArgumentListBuilder args = new ArgumentListBuilder();
 		args.add(executable);
 		args.add("scan");
@@ -840,6 +858,9 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		}
 		args.add("-o").add(reportPath);
 		args.add("--upload-report");
+		if (StringUtils.isNotBlank(uploadUrl)) {
+			args.add("--upload-url").add(uploadUrl);
+		}
 		args.add("--app-name").add(appName);
 		args.add(workspace);
 		return args;
@@ -953,6 +974,7 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 					statusPost.setHeader(API_KEY_HEADER, sec1ApiKey);
 					statusPost.setHeader("Content-Type", "application/json");
 					statusPost.setHeader("Accept", "application/json");
+					SastStatusPoll statusPoll = new SastStatusPoll(reportId, sastStatusCheckUrl, this::getErrorMessageInAnsi);
 
 					while (!StringUtils.equalsIgnoreCase("COMPLETED", scanStatus)) {
 						if (System.currentTimeMillis() - startTime > maxDuration) {
@@ -973,20 +995,13 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 									getErrorMessageInAnsi("Sec1 SAST Scan interrupted while waiting for status."));
 						}
 
-						JSONObject statusPayload = new JSONObject();
-						JSONArray reportIdArray = new JSONArray();
-						reportIdArray.put(reportId);
-						statusPayload.put("reportId", reportIdArray);
-						statusPost.setEntity(new StringEntity(statusPayload.toString()));
-
-						try (CloseableHttpResponse statusResponse = client.execute(statusPost)) {
-							String statusContent = statusResponse.getEntity() != null
-									? EntityUtils.toString(statusResponse.getEntity(), StandardCharsets.UTF_8)
-									: "";
-							JSONArray statusArray = new JSONArray(statusContent);
-							responseJson = statusArray.getJSONObject(0);
-							scanStatus = responseJson.getString("scanStatus");
+						JSONObject row = statusPoll.accept(checkSastStatus(client, statusPost, reportId),
+								System.currentTimeMillis(), listener.getLogger());
+						if (row == null) {
+							continue;
 						}
+						responseJson = row;
+						scanStatus = responseJson.optString("scanStatus");
 
 						if (StringUtils.equalsIgnoreCase("SCANNING", scanStatus)) {
 							listener.getLogger().println("Sec1 SAST Scan in progress...");
@@ -1284,6 +1299,7 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 			statusPost.setHeader(API_KEY_HEADER, sec1ApiKey);
 			statusPost.setHeader("Content-Type", "application/json");
 			statusPost.setHeader("Accept", "application/json");
+			SastStatusPoll statusPoll = new SastStatusPoll(reportId, sastStatusCheckUrl, this::getErrorMessageInAnsi);
 
 			while (!StringUtils.equalsIgnoreCase("COMPLETED", scanStatus)) {
 				if (System.currentTimeMillis() - startTime > maxDuration) {
@@ -1303,20 +1319,13 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 							getErrorMessageInAnsi("Sec1 SAST Scan interrupted while waiting for status."));
 				}
 
-				JSONObject statusPayload = new JSONObject();
-				JSONArray reportIdArray = new JSONArray();
-				reportIdArray.put(reportId);
-				statusPayload.put("reportId", reportIdArray);
-				statusPost.setEntity(new StringEntity(statusPayload.toString(), StandardCharsets.UTF_8));
-
-				try (CloseableHttpResponse statusResponse = client.execute(statusPost)) {
-					String statusContent = statusResponse.getEntity() != null
-							? EntityUtils.toString(statusResponse.getEntity(), StandardCharsets.UTF_8)
-							: "";
-					JSONArray statusArray = new JSONArray(statusContent);
-					responseJson = statusArray.getJSONObject(0);
-					scanStatus = responseJson.getString("scanStatus");
+				JSONObject row = statusPoll.accept(checkSastStatus(client, statusPost, reportId),
+						System.currentTimeMillis(), listener.getLogger());
+				if (row == null) {
+					continue;
 				}
+				responseJson = row;
+				scanStatus = responseJson.optString("scanStatus");
 
 				if (StringUtils.equalsIgnoreCase("SCANNING", scanStatus)) {
 					listener.getLogger().println("Sec1 SAST Scan in progress...");
@@ -2161,6 +2170,156 @@ public class SecOneScannerPlugin extends Builder implements SimpleBuildStep {
 		ScanTriggerResponse(int statusCode, String body) {
 			this.statusCode = statusCode;
 			this.body = body;
+		}
+	}
+
+	/** How long a SAST report may be missing from the status check before the build fails. */
+	static final long SAST_STATUS_NOT_FOUND_GRACE_MS = 5 * 60 * 1000L;
+	/** How many failed status checks in a row (server errors, unreadable replies) fail the build. */
+	static final int SAST_STATUS_MAX_CONSECUTIVE_ERRORS = 6;
+
+	/**
+	 * One SAST status check reply, read without assuming it is a JSON array:
+	 * the server answers errors with an object ({"error":"Report not found"})
+	 * or plain text (401 Unauthorized), and a gateway with an HTML page.
+	 */
+	static final class SastStatusReply {
+		enum Kind {
+			/** The report's status row: {@link #status} is set. */
+			READY,
+			/** The report is not stored yet (HTTP 404 or an empty list): ask again. */
+			NOT_FOUND,
+			/** A reply that may pass (server error, gateway page, unreadable body): ask again. */
+			RETRY,
+			/** A reply that will not change by asking again (key refused, bad request). */
+			FATAL
+		}
+
+		final Kind kind;
+		final JSONObject status;
+		final String detail;
+
+		private SastStatusReply(Kind kind, JSONObject status, String detail) {
+			this.kind = kind;
+			this.status = status;
+			this.detail = detail;
+		}
+
+		static SastStatusReply read(int statusCode, String body) {
+			String text = StringUtils.trimToEmpty(body);
+			String detail = "HTTP " + statusCode
+					+ (text.isEmpty() ? "" : ": " + StringUtils.abbreviate(StringUtils.normalizeSpace(text), 300));
+			if (statusCode == 401 || statusCode == 403) {
+				return new SastStatusReply(Kind.FATAL, null, detail
+						+ ". The Sec1 API key was rejected; check that the credential holds a current API key.");
+			}
+			if (statusCode == 400) {
+				return new SastStatusReply(Kind.FATAL, null, detail);
+			}
+			if (statusCode == 404) {
+				return new SastStatusReply(Kind.NOT_FOUND, null, detail);
+			}
+			if (statusCode != 200 || !text.startsWith("[")) {
+				return new SastStatusReply(Kind.RETRY, null, detail);
+			}
+			JSONArray rows;
+			try {
+				rows = new JSONArray(text);
+			} catch (JSONException e) {
+				return new SastStatusReply(Kind.RETRY, null, detail);
+			}
+			if (rows.length() == 0) {
+				return new SastStatusReply(Kind.NOT_FOUND, null, detail);
+			}
+			JSONObject row = rows.optJSONObject(0);
+			if (row == null) {
+				return new SastStatusReply(Kind.RETRY, null, detail);
+			}
+			return new SastStatusReply(Kind.READY, row, detail);
+		}
+	}
+
+	/**
+	 * Tracks a SAST status polling loop: how long the report has been missing
+	 * and how many checks in a row have failed, and decides when to give up.
+	 */
+	static final class SastStatusPoll {
+		private final String reportId;
+		private final String statusUrl;
+		private final java.util.function.UnaryOperator<String> errorFormat;
+		private long notFoundSince = -1;
+		private int consecutiveErrors;
+		private String lastNotice;
+
+		SastStatusPoll(String reportId, String statusUrl, java.util.function.UnaryOperator<String> errorFormat) {
+			this.reportId = reportId;
+			this.statusUrl = statusUrl;
+			this.errorFormat = errorFormat;
+		}
+
+		/**
+		 * The status row of a READY reply, or null when the loop should ask
+		 * again; prints a line when the kind of wait changes. Throws when the
+		 * reply means the scan result will not arrive.
+		 */
+		JSONObject accept(SastStatusReply reply, long now, java.io.PrintStream log) throws AbortException {
+			switch (reply.kind) {
+			case READY:
+				notFoundSince = -1;
+				consecutiveErrors = 0;
+				lastNotice = null;
+				return reply.status;
+			case NOT_FOUND:
+				consecutiveErrors = 0;
+				if (notFoundSince < 0) {
+					notFoundSince = now;
+				}
+				if (now - notFoundSince > SAST_STATUS_NOT_FOUND_GRACE_MS) {
+					throw new AbortException(errorFormat.apply("Sec1 SAST report " + reportId
+							+ " was not found at " + statusUrl + " for "
+							+ (SAST_STATUS_NOT_FOUND_GRACE_MS / 60000) + " minutes (" + reply.detail + ")."
+							+ " Check that SEC1_INSTANCE_URL is the Sec1 server that received the report, and"
+							+ " that the API key's user belongs to the team the scan was filed under."));
+				}
+				notice(log, "Sec1 SAST report " + reportId + " is not available yet; waiting.");
+				return null;
+			case RETRY:
+				consecutiveErrors++;
+				if (consecutiveErrors >= SAST_STATUS_MAX_CONSECUTIVE_ERRORS) {
+					throw new AbortException(errorFormat.apply("Sec1 SAST status check failed "
+							+ consecutiveErrors + " times in a row at " + statusUrl + "; last reply " + reply.detail
+							+ "."));
+				}
+				log.println("Sec1 SAST status check did not succeed (" + reply.detail + "); retrying.");
+				return null;
+			default:
+				throw new AbortException(errorFormat.apply("Sec1 SAST status check at " + statusUrl
+						+ " was refused: " + reply.detail));
+			}
+		}
+
+		private void notice(java.io.PrintStream log, String line) {
+			if (!line.equals(lastNotice)) {
+				log.println(line);
+				lastNotice = line;
+			}
+		}
+	}
+
+	/** One status check for reportId through statusPost; see {@link SastStatusReply}. */
+	private static SastStatusReply checkSastStatus(CloseableHttpClient client, HttpPost statusPost, String reportId) {
+		JSONObject statusPayload = new JSONObject();
+		JSONArray reportIdArray = new JSONArray();
+		reportIdArray.put(reportId);
+		statusPayload.put("reportId", reportIdArray);
+		statusPost.setEntity(new StringEntity(statusPayload.toString(), StandardCharsets.UTF_8));
+		try (CloseableHttpResponse statusResponse = client.execute(statusPost)) {
+			String body = statusResponse.getEntity() != null
+					? EntityUtils.toString(statusResponse.getEntity(), StandardCharsets.UTF_8)
+					: "";
+			return SastStatusReply.read(statusResponse.getStatusLine().getStatusCode(), body);
+		} catch (IOException e) {
+			return SastStatusReply.read(0, "could not reach the Sec1 API: " + e.getMessage());
 		}
 	}
 
